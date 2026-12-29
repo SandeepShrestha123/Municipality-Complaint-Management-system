@@ -38,3 +38,4 @@ Desktop.ini
 # Uploaded files (ignore uploaded contents, keep the folder)
 uploads/*
 !uploads/.gitkeep
+portal.db
