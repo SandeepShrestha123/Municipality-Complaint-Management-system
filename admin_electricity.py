@@ -1,4 +1,7 @@
-"""Electricity admin plane (electricity requests only - nothing for water)."""
+"""Electricity admin side (electricity pole requests only - nothing for water).
+
+Uses the same admin login as the rest of the admin panel (/admin/login).
+"""
 import hmac
 import os
 import secrets
@@ -9,14 +12,12 @@ from functools import wraps
 
 from flask import (Blueprint, abort, flash, g, redirect, render_template,
                    request, send_from_directory, session, url_for)
-from werkzeug.security import check_password_hash
 from werkzeug.utils import secure_filename
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "portal.db")
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 
-ADMIN_ROLE = "electricity_admin"
 SERVICE = "electricity"
 ALLOWED_LETTER = {"png", "jpg", "jpeg", "webp", "pdf"}
 
@@ -27,7 +28,8 @@ TYPE_LABELS = {
     "wire_problem": "Wires are hanging, loose or sparking",
     "other": "Another pole problem",
 }
-URGENCY_LABELS = {"normal": "Normal", "urgent": "Urgent", "dangerous": "Dangerous right now"}
+URGENCY_LABELS = {"normal": "Normal", "urgent": "Urgent",
+                  "dangerous": "Dangerous right now"}
 
 # Follows your e-governance.docx flow: ward check -> letter -> electric office
 STATUSES = ["Submitted", "Ward Verified", "Letter Issued",
@@ -45,23 +47,18 @@ def db():
 
 
 def init_admin_schema():
-    """Safe to run many times: adds users.role and the status_history table."""
+    """Safe to run many times: adds the status_history table."""
     con = sqlite3.connect(DB_PATH)
-    cols = [r[1] for r in con.execute("PRAGMA table_info(users)")]
-    if "role" not in cols:
-        con.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'citizen'")
     con.execute(
         """CREATE TABLE IF NOT EXISTS status_history (
                id INTEGER PRIMARY KEY AUTOINCREMENT,
                complaint_id INTEGER NOT NULL REFERENCES complaints(id),
                status TEXT NOT NULL,
                note TEXT,
-               changed_by INTEGER NOT NULL REFERENCES users(id),
-               changed_at TEXT NOT NULL
+               changed_by INTEGER NOT NULL REFERENCES admins(id),
+               changed_at TEXT NOT NULL,
+               letter_file TEXT
            )""")
-    hcols = [r[1] for r in con.execute("PRAGMA table_info(status_history)")]
-    if "letter_file" not in hcols:
-        con.execute("ALTER TABLE status_history ADD COLUMN letter_file TEXT")
     con.commit()
     con.close()
 
@@ -70,11 +67,9 @@ def init_admin_schema():
 def admin_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if g.user is None:
-            flash("Please log in as an electricity admin.", "error")
-            return redirect(url_for("elec_admin.login"))
-        if g.user["role"] != ADMIN_ROLE:
-            abort(403)
+        if g.admin is None:
+            flash("Please log in as an administrator.", "error")
+            return redirect(url_for("admin_login"))
         return view(*args, **kwargs)
     return wrapped
 
@@ -91,32 +86,6 @@ def inject_helpers():
 
 
 # ------------------------------------------------------------------- routes
-@bp.route("/login", methods=["GET", "POST"])
-def login():
-    if g.user is not None and g.user["role"] == ADMIN_ROLE:
-        return redirect(url_for("elec_admin.dashboard"))
-
-    error = None
-    email = request.form.get("email", "").strip().lower()
-    if request.method == "POST":
-        user = db().execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-        # one message for every failure, so nobody can discover which emails are admins
-        if (user and user["role"] == ADMIN_ROLE
-                and check_password_hash(user["password_hash"], request.form.get("password", ""))):
-            session.clear()
-            session["user_id"] = user["id"]
-            return redirect(url_for("elec_admin.dashboard"))
-        error = "Email or password is not correct, or this is not an admin account."
-    return render_template("admin_electricity/login.html", error=error, email=email)
-
-
-@bp.route("/logout", methods=["POST"])
-def logout():
-    session.clear()
-    flash("You have been logged out.", "success")
-    return redirect(url_for("elec_admin.login"))
-
-
 @bp.route("/")
 @admin_required
 def dashboard():
@@ -128,11 +97,14 @@ def dashboard():
            "JOIN users u ON u.id = c.user_id WHERE c.service = ?")
     params = [SERVICE]
     if status in STATUSES:
-        sql += " AND c.status = ?"; params.append(status)
+        sql += " AND c.status = ?"
+        params.append(status)
     if urgency in URGENCY_LABELS:
-        sql += " AND c.urgency = ?"; params.append(urgency)
+        sql += " AND c.urgency = ?"
+        params.append(urgency)
     if ward.isdigit():
-        sql += " AND u.ward = ?"; params.append(int(ward))
+        sql += " AND u.ward = ?"
+        params.append(int(ward))
     sql += (" ORDER BY CASE c.urgency WHEN 'dangerous' THEN 0 WHEN 'urgent' THEN 1 "
             "ELSE 2 END, c.id DESC")
     rows = db().execute(sql, params).fetchall()
@@ -164,13 +136,16 @@ def detail(complaint_id):
     c = _get_electricity_complaint(complaint_id)
     history = db().execute(
         "SELECT h.*, a.full_name AS admin_name FROM status_history h "
-        "JOIN users a ON a.id = h.changed_by WHERE h.complaint_id = ? "
+        "JOIN admins a ON a.id = h.changed_by WHERE h.complaint_id = ? "
         "ORDER BY h.id DESC", (complaint_id,)).fetchall()
+    sent = db().execute(
+        "SELECT * FROM notifications WHERE complaint_id = ? ORDER BY id DESC",
+        (complaint_id,)).fetchall()
     lat, lng = c["latitude"], c["longitude"]
     map_src = ("https://www.openstreetmap.org/export/embed.html?bbox="
                f"{lng-0.005}%2C{lat-0.003}%2C{lng+0.005}%2C{lat+0.003}"
                f"&layer=mapnik&marker={lat}%2C{lng}")
-    return render_template("admin_electricity/detail.html", c=c, history=history,
+    return render_template("admin_electricity/detail.html", c=c, history=history, sent=sent,
                            statuses=STATUSES, type_labels=TYPE_LABELS,
                            urgency_labels=URGENCY_LABELS, map_src=map_src)
 
@@ -183,6 +158,7 @@ def update_status(complaint_id):
         abort(400)
     new_status = request.form.get("status", "")
     note = request.form.get("note", "").strip()
+    notify = request.form.get("notify") == "on"
 
     letter = request.files.get("letter")
     letter_name = None
@@ -204,15 +180,29 @@ def update_status(complaint_id):
     else:
         if letter_name:
             letter.save(os.path.join(UPLOAD_DIR, letter_name))
+        now = datetime.now().isoformat(timespec="seconds")
         con = db()
         con.execute("UPDATE complaints SET status = ? WHERE id = ?",
                     (new_status, complaint_id))
         con.execute("INSERT INTO status_history (complaint_id, status, note,"
                     " changed_by, changed_at, letter_file) VALUES (?,?,?,?,?,?)",
-                    (complaint_id, new_status, note, g.user["id"],
-                     datetime.now().isoformat(timespec="seconds"), letter_name))
+                    (complaint_id, new_status, note, g.admin["id"], now, letter_name))
+        # Tell the citizen (shows on their Notifications page) if the box is ticked.
+        if notify:
+            message = note or (
+                f"Your electricity request #{complaint_id} "
+                f"({TYPE_LABELS.get(c['request_type'], c['request_type'])}) "
+                f"is now: {new_status}.")
+            con.execute("INSERT INTO notifications (user_id, complaint_id, status,"
+                        " message, is_read, created_at) VALUES (?,?,?,?,0,?)",
+                        (c["user_id"], complaint_id, new_status, message, now))
         con.commit()
-        flash(f"Status updated to {new_status}.", "success")
+        if notify:
+            flash(
+                f"Status updated to {new_status} and the citizen was notified.", "success")
+        else:
+            flash(
+                f"Status updated to {new_status}. The citizen was not notified.", "success")
     return redirect(url_for("elec_admin.detail", complaint_id=complaint_id))
 
 

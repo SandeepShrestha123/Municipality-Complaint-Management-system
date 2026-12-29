@@ -1,0 +1,58 @@
+{% extends "layout_admin.html" %}
+{% block title %}Water requests{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('admin_index') }}">Back to admin home</a>
+<h1>Water pipe requests</h1>
+<p class="lede">Requests sent by citizens. Open a request to see the details, change its status and notify the citizen.</p>
+
+<dl class="facts" style="margin:1.25rem 0">
+  {% for s in statuses %}
+  <div><dt>{{ s }}</dt><dd>{{ per_status[s] }}</dd></div>
+  {% endfor %}
+</dl>
+
+<form method="get" class="row-2" style="margin-bottom:1rem; align-items:end">
+  <div class="field"><label for="status">Status</label>
+    <select id="status" name="status"><option value="">All</option>
+      {% for s in statuses %}<option value="{{ s }}" {{ 'selected' if s == f_status }}>{{ s }}</option>{% endfor %}
+    </select></div>
+  <div class="field"><label for="urgency">Urgency</label>
+    <select id="urgency" name="urgency"><option value="">All</option>
+      {% for k, v in urgency_levels.items() %}<option value="{{ k }}" {{ 'selected' if k == f_urgency }}>{{ v }}</option>{% endfor %}
+    </select></div>
+  <div class="field"><label for="ward">Ward</label>
+    <input id="ward" name="ward" type="number" min="1" max="35" value="{{ f_ward }}"></div>
+  <div class="field"><button class="btn btn-primary" type="submit">Filter</button>
+    <a class="btn btn-quiet" href="{{ url_for('admin_water') }}">Clear</a></div>
+</form>
+
+{% if requests_list %}
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">No.</th><th scope="col">Citizen</th><th scope="col">Issue</th>
+        <th scope="col">Location</th><th scope="col">Urgency</th><th scope="col">Sent</th>
+        <th scope="col">Status</th><th scope="col"><span class="sr-only">Action</span></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for c in requests_list %}
+      <tr>
+        <td>#{{ c['id'] }}</td>
+        <td>{{ c['full_name'] }}<br><span class="hint">Ward {{ c['ward'] }}</span></td>
+        <td>{{ request_types.get(c['request_type'], c['request_type']) }}</td>
+        <td><a class="map-link" href="https://www.openstreetmap.org/?mlat={{ c['latitude'] }}&amp;mlon={{ c['longitude'] }}#map=18/{{ c['latitude'] }}/{{ c['longitude'] }}" target="_blank" rel="noopener" title="Show this location on the map">{{ c['address'] }}</a></td>
+        <td><span class="urgency urgency-{{ c['urgency'] }}">{{ urgency_levels.get(c['urgency'], c['urgency']) }}</span></td>
+        <td>{{ c['created_at'][:10] }}</td>
+        <td><span class="status status-{{ c['status']|slug }}">{{ c['status'] }}</span></td>
+        <td><a href="{{ url_for('admin_water_detail', request_id=c['id']) }}">Open</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+  <p class="empty">{% if f_status or f_urgency or f_ward %}No water requests match.{% else %}No water requests have been sent yet.{% endif %}</p>
+{% endif %}
+{% endblock %}

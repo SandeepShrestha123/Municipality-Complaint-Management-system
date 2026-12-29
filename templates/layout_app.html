@@ -5,6 +5,7 @@
     <a class="brand brand-light" href="{{ url_for('dashboard') }}">Nagarsewa</a>
     <nav class="topnav" aria-label="Main">
       <a href="{{ url_for('dashboard') }}">Services</a>
+      <a href="{{ url_for('notifications') }}">Notifications{% if unread_count %} <span class="count-badge">{{ unread_count }}</span>{% endif %}</a>
       <span class="topnav-user">{{ g.user['full_name'] }}</span>
       <form method="post" action="{{ url_for('logout') }}">
         <button class="link-btn" type="submit">Log out</button>
