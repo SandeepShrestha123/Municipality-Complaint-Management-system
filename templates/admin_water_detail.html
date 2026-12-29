@@ -1,0 +1,93 @@
+{% extends "layout_admin.html" %}
+{% block title %}Water request #{{ r['id'] }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('admin_water') }}">Back to water requests</a>
+<div class="detail-head">
+  <h1>Request #{{ r['id'] }}: {{ request_types.get(r['request_type'], r['request_type']) }}</h1>
+  <span class="status status-{{ r['status']|slug }}">{{ r['status'] }}</span>
+</div>
+
+<div class="detail-grid">
+  <div>
+    <section class="block">
+      <h2 class="block-title">Request</h2>
+      <dl class="detail-list">
+        <div><dt>Urgency</dt><dd><span class="urgency urgency-{{ r['urgency'] }}">{{ urgency_levels.get(r['urgency'], r['urgency']) }}</span></dd></div>
+        <div><dt>Sent on</dt><dd>{{ r['created_at'].replace('T', ' ') }}</dd></div>
+        <div><dt>Description</dt><dd class="prewrap">{{ r['description'] }}</dd></div>
+      </dl>
+    </section>
+
+    <section class="block">
+      <h2 class="block-title">Citizen</h2>
+      <dl class="detail-list">
+        <div><dt>Name</dt><dd>{{ r['full_name'] }}</dd></div>
+        <div><dt>Ward</dt><dd>{{ r['ward'] }}</dd></div>
+        <div><dt>Phone</dt><dd>{{ r['phone'] }}</dd></div>
+        <div><dt>Email</dt><dd>{{ r['email'] }}</dd></div>
+      </dl>
+    </section>
+
+    <section class="block">
+      <h2 class="block-title">Location</h2>
+      <dl class="detail-list">
+        <div><dt>Address</dt><dd><a class="map-link" href="https://www.openstreetmap.org/?mlat={{ r['latitude'] }}&amp;mlon={{ r['longitude'] }}#map=18/{{ r['latitude'] }}/{{ r['longitude'] }}" target="_blank" rel="noopener" title="Show this location on the map">{{ r['address'] }}</a></dd></div>
+        {% if r['landmark'] %}<div><dt>Landmark</dt><dd>{{ r['landmark'] }}</dd></div>{% endif %}
+        <div><dt>Coordinates</dt><dd>{{ '%.5f'|format(r['latitude']) }}, {{ '%.5f'|format(r['longitude']) }}</dd></div>
+      </dl>
+      <iframe class="admin-map" title="Map showing the request location"
+        src="https://www.openstreetmap.org/export/embed.html?bbox={{ bbox }}&amp;layer=mapnik&amp;marker={{ r['latitude'] }}%2C{{ r['longitude'] }}"></iframe>
+      <p class="hint"><a href="https://www.openstreetmap.org/?mlat={{ r['latitude'] }}&amp;mlon={{ r['longitude'] }}#map=18/{{ r['latitude'] }}/{{ r['longitude'] }}" target="_blank" rel="noopener">Open a larger map</a></p>
+    </section>
+
+    {% if r['photo'] %}
+    <section class="block">
+      <h2 class="block-title">Photo</h2>
+      <a href="{{ url_for('uploaded_file', filename=r['photo']) }}" target="_blank" rel="noopener">
+        <img class="request-photo" src="{{ url_for('uploaded_file', filename=r['photo']) }}" alt="Photo sent by the citizen">
+      </a>
+    </section>
+    {% endif %}
+  </div>
+
+  <div>
+    <section class="block">
+      <h2 class="block-title">Update status and notify</h2>
+      <form method="post" action="{{ url_for('admin_water_update', request_id=r['id']) }}">
+        <div class="field">
+          <label for="status">Status</label>
+          <select id="status" name="status">
+            {% for s in statuses %}
+            <option value="{{ s }}" {% if s == r['status'] %}selected{% endif %}>{{ s }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="message">Message to the citizen <span class="optional">(optional)</span></label>
+          <textarea id="message" name="message" rows="4" maxlength="500" placeholder="Example: A repair team will visit on Friday morning."></textarea>
+          <p class="hint">If you leave this empty, the citizen gets a standard message with the new status. A reason is required when rejecting a request.</p>
+        </div>
+        <label class="check"><input type="checkbox" name="notify" checked> Send a notification to the citizen</label>
+        <button class="btn btn-primary btn-block" type="submit">Save</button>
+      </form>
+    </section>
+
+    <section class="block">
+      <h2 class="block-title">Notifications sent</h2>
+      {% if sent %}
+      <ul class="sent-list">
+        {% for n in sent %}
+        <li>
+          <span class="status status-{{ n['status']|slug }}">{{ n['status'] }}</span>
+          <p>{{ n['message'] }}</p>
+          <p class="hint">{{ n['created_at'].replace('T', ' ') }} &middot; {{ 'Read' if n['is_read'] else 'Not read yet' }}</p>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="hint">No notifications have been sent for this request.</p>
+      {% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

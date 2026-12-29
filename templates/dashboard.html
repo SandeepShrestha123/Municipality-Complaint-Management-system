@@ -44,15 +44,16 @@
     {% if complaints %}
     <div class="table-wrap">
       <table>
-        <thead><tr><th scope="col">Service</th><th scope="col">Issue</th><th scope="col">Location</th><th scope="col">Sent</th><th scope="col">Status</th></tr></thead>
+        <thead><tr><th scope="col">No.</th><th scope="col">Service</th><th scope="col">Issue</th><th scope="col">Location</th><th scope="col">Sent</th><th scope="col">Status</th></tr></thead>
         <tbody>
         {% for c in complaints %}
           <tr>
+            <td>#{{ c['id'] }}</td>
             <td>{{ c['service']|capitalize }}</td>
             <td>{{ request_types.get(c['request_type'], c['request_type']) }}</td>
             <td>{{ c['address'] }}</td>
             <td>{{ c['created_at'][:10] }}</td>
-            <td><span class="status">{{ c['status'] }}</span></td>
+            <td><span class="status status-{{ c['status']|slug }}">{{ c['status'] }}</span></td>
           </tr>
         {% endfor %}
         </tbody>
@@ -68,7 +69,7 @@
     <ol class="steps">
       <li><strong>Fill in the form.</strong> Say what is wrong and add a photo if you have one.</li>
       <li><strong>Mark the spot on the map.</strong> Crews find the exact pole or pipe from your pin.</li>
-      <li><strong>Follow the status.</strong> The municipal office updates it here as work is planned and finished.</li>
+      <li><strong>Follow the status.</strong> The municipal office updates it here and sends you a notification as work is planned and finished.</li>
     </ol>
   </div>
 </section>

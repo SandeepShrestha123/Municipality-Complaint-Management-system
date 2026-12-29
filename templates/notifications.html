@@ -1,0 +1,24 @@
+{% extends "layout_app.html" %}
+{% block title %}Notifications{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('dashboard') }}">Back to services</a>
+<h1>Notifications</h1>
+<p class="lede">Updates from the municipal office about your requests.</p>
+
+{% if notifications %}
+<ul class="notif-list">
+  {% for n in notifications %}
+  <li class="notif {{ 'notif-new' if not n['is_read'] }}">
+    <div class="notif-top">
+      <span class="status status-{{ n['status']|slug }}">{{ n['status'] }}</span>
+      <span class="hint">Request #{{ n['complaint_id'] }} &middot; {{ n['created_at'].replace('T', ' ') }}</span>
+      {% if not n['is_read'] %}<span class="new-badge">New</span>{% endif %}
+    </div>
+    <p>{{ n['message'] }}</p>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">You have no notifications yet. When the office updates one of your requests, you will see a message here.</p>
+{% endif %}
+{% endblock %}

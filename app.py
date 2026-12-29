@@ -6,8 +6,8 @@ from datetime import datetime
 from functools import wraps
 
 import folium
-from flask import (Flask, Response, flash, g, redirect, render_template,
-                   request, session, url_for)
+from flask import (Flask, Response, abort, flash, g, redirect, render_template,
+                   request, send_from_directory, session, url_for)
 from folium import Element
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
@@ -35,6 +35,16 @@ WATER_REQUEST_TYPES = {
     "contaminated": "Dirty or contaminated water",
     "other_water": "Another water problem",
 }
+# Status a request can have. "Submitted" is set automatically by the citizen form.
+STATUSES = ["Submitted", "Under Review", "In Progress", "Resolved", "Rejected"]
+# Statuses where the municipality is finished with the request.
+CLOSED_STATUSES = ("Resolved", "Rejected")
+
+# First admin account, created automatically the first time the app starts.
+# Change these (or set the environment variables) before using the portal for real.
+DEFAULT_ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
+DEFAULT_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin12345")
+
 URGENCY_LEVELS = {
     "normal": "Normal",
     "urgent": "Urgent",
@@ -45,6 +55,8 @@ app = Flask(__name__)
 # Set a real secret in production:  export SECRET_KEY="long-random-string"
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-me")
 app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024  # 6 MB photo limit
+from admin_electricity import bp as elec_admin_bp, init_admin_schema
+app.register_blueprint(elec_admin_bp)
 
 
 # ----------------------------------------------------------------- database
@@ -92,8 +104,32 @@ def init_db():
             status TEXT NOT NULL DEFAULT 'Submitted',
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS admins (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            full_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            complaint_id INTEGER NOT NULL REFERENCES complaints(id),
+            status TEXT NOT NULL,
+            message TEXT NOT NULL,
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
         """
     )
+    # Create the first admin account if there are no admins yet.
+    if db.execute("SELECT COUNT(*) FROM admins").fetchone()[0] == 0:
+        db.execute(
+            "INSERT INTO admins (username, full_name, password_hash) VALUES (?,?,?)",
+            (DEFAULT_ADMIN_USERNAME, "Municipal Admin",
+             generate_password_hash(DEFAULT_ADMIN_PASSWORD)),
+        )
+        print(f"Admin account created: username '{DEFAULT_ADMIN_USERNAME}'. "
+              "Change the password before real use.")
     db.commit()
     db.close()
 
@@ -110,9 +146,21 @@ def login_required(view):
     return wrapped
 
 
+def admin_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if g.admin is None:
+            flash("Please log in as an administrator.", "error")
+            return redirect(url_for("admin_login"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
 @app.before_request
 def load_user():
     g.user = None
+    g.admin = None
     uid = session.get("user_id")
     if uid is not None:
         g.user = get_db().execute(
@@ -120,10 +168,37 @@ def load_user():
         ).fetchone()
         if g.user is None:  # account removed
             session.clear()
+    aid = session.get("admin_id")
+    if aid is not None:
+        g.admin = get_db().execute(
+            "SELECT * FROM admins WHERE id = ?", (aid,)
+        ).fetchone()
+        if g.admin is None:  # account removed
+            session.clear()
+
+
+@app.context_processor
+def inject_unread_count():
+    """Lets every citizen page show how many new notifications there are."""
+    unread = 0
+    if g.get("user"):
+        unread = get_db().execute(
+            "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
+            (g.user["id"],),
+        ).fetchone()[0]
+    return {"unread_count": unread}
+
+
+@app.template_filter("slug")
+def slug(value):
+    """'Under Review' -> 'under-review' (used for status colour classes)."""
+    return str(value).lower().replace(" ", "-")
 
 
 @app.route("/")
 def index():
+    if g.admin:
+        return redirect(url_for("admin_index"))
     return redirect(url_for("dashboard" if g.user else "login"))
 
 
@@ -220,7 +295,8 @@ def dashboard():
     ).fetchall()
     counts = db.execute(
         "SELECT COUNT(*) AS total,"
-        " SUM(CASE WHEN status != 'Resolved' THEN 1 ELSE 0 END) AS open_count"
+        " SUM(CASE WHEN status NOT IN ('Resolved', 'Rejected') THEN 1 ELSE 0 END)"
+        " AS open_count"
         " FROM complaints WHERE user_id = ?",
         (g.user["id"],),
     ).fetchone()
@@ -422,6 +498,219 @@ def map_view():
     return Response(m.get_root().render(), mimetype="text/html")
 
 
+# ------------------------------------------------- citizen notifications
+@app.route("/notifications")
+@login_required
+def notifications():
+    db = get_db()
+    rows = db.execute(
+        "SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC",
+        (g.user["id"],),
+    ).fetchall()
+    # The page below still shows "New" badges because `rows` was read first.
+    db.execute("UPDATE notifications SET is_read = 1 WHERE user_id = ?",
+               (g.user["id"],))
+    db.commit()
+    return render_template("notifications.html", notifications=rows,
+                           request_types=WATER_REQUEST_TYPES)
+
+
+# ------------------------------------------------------------- admin: login
+@app.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    if g.admin:
+        return redirect(url_for("admin_index"))
+
+    error = None
+    if request.method == "POST":
+        username = request.form.get("username", "").strip().lower()
+        password = request.form.get("password", "")
+        admin = get_db().execute(
+            "SELECT * FROM admins WHERE username = ?", (username,)
+        ).fetchone()
+        if admin and check_password_hash(admin["password_hash"], password):
+            session.clear()
+            session["admin_id"] = admin["id"]
+            return redirect(url_for("admin_index"))
+        error = "Username or password is not correct."
+
+    return render_template("admin_login.html", error=error,
+                           username=request.form.get("username", ""))
+
+
+@app.route("/admin/logout", methods=["POST"])
+def admin_logout():
+    session.clear()
+    flash("You have been logged out.", "success")
+    return redirect(url_for("login"))
+
+
+# ------------------------------------------------------------- admin: home
+def service_counts(service):
+    """Numbers shown on the admin home cards."""
+    row = get_db().execute(
+        "SELECT COUNT(*) AS total,"
+        " SUM(CASE WHEN status = 'Submitted' THEN 1 ELSE 0 END) AS new,"
+        " SUM(CASE WHEN status NOT IN ('Submitted', 'Resolved', 'Rejected') THEN 1 ELSE 0 END)"
+        " AS active,"
+        " SUM(CASE WHEN status = 'Resolved' THEN 1 ELSE 0 END) AS resolved"
+        " FROM complaints WHERE service = ?",
+        (service,),
+    ).fetchone()
+    return {key: row[key] or 0 for key in row.keys()}
+
+
+@app.route("/admin")
+@admin_required
+def admin_index():
+    return render_template("admin_index.html",
+                           water=service_counts("water"),
+                           electricity=service_counts("electricity"))
+
+
+@app.route("/uploads/<path:filename>")
+@admin_required
+def uploaded_file(filename):
+    """Request photos are only visible to admins."""
+    return send_from_directory(UPLOAD_DIR, filename)
+
+
+# -------------------------------------------------------- admin: water pipes
+@app.route("/admin/water")
+@admin_required
+def admin_water():
+    db = get_db()
+    status = request.args.get("status", "")
+    urgency = request.args.get("urgency", "")
+    ward = request.args.get("ward", "")
+
+    sql = (
+        "SELECT c.*, u.full_name, u.ward FROM complaints c"
+        " JOIN users u ON u.id = c.user_id WHERE c.service = 'water'"
+    )
+    params = []
+    if status in STATUSES:
+        sql += " AND c.status = ?"
+        params.append(status)
+    if urgency in URGENCY_LEVELS:
+        sql += " AND c.urgency = ?"
+        params.append(urgency)
+    if ward.isdigit():
+        sql += " AND u.ward = ?"
+        params.append(int(ward))
+    sql += " ORDER BY c.id DESC"
+    requests_list = db.execute(sql, params).fetchall()
+
+    per_status = {s: 0 for s in STATUSES}
+    for row in db.execute(
+        "SELECT status, COUNT(*) AS n FROM complaints"
+        " WHERE service = 'water' GROUP BY status"
+    ):
+        per_status[row["status"]] = row["n"]
+
+    return render_template(
+        "admin_water.html",
+        requests_list=requests_list,
+        f_status=status,
+        f_urgency=urgency,
+        f_ward=ward,
+        statuses=STATUSES,
+        per_status=per_status,
+        request_types=WATER_REQUEST_TYPES,
+        urgency_levels=URGENCY_LEVELS,
+    )
+
+
+def get_water_request(request_id):
+    row = get_db().execute(
+        "SELECT c.*, u.full_name, u.phone, u.email, u.ward FROM complaints c"
+        " JOIN users u ON u.id = c.user_id"
+        " WHERE c.id = ? AND c.service = 'water'",
+        (request_id,),
+    ).fetchone()
+    if row is None:
+        abort(404)
+    return row
+
+
+@app.route("/admin/water/<int:request_id>")
+@admin_required
+def admin_water_detail(request_id):
+    row = get_water_request(request_id)
+    sent = get_db().execute(
+        "SELECT * FROM notifications WHERE complaint_id = ? ORDER BY id DESC",
+        (request_id,),
+    ).fetchall()
+
+    lat, lng = row["latitude"], row["longitude"]
+    bbox = f"{lng - 0.004},{lat - 0.0025},{lng + 0.004},{lat + 0.0025}"
+    return render_template(
+        "admin_water_detail.html",
+        r=row,
+        sent=sent,
+        bbox=bbox,
+        statuses=STATUSES,
+        request_types=WATER_REQUEST_TYPES,
+        urgency_levels=URGENCY_LEVELS,
+    )
+
+
+@app.route("/admin/water/<int:request_id>/update", methods=["POST"])
+@admin_required
+def admin_water_update(request_id):
+    """Change the status and/or send a notification to the citizen."""
+    row = get_water_request(request_id)
+    new_status = request.form.get("status", "")
+    message = request.form.get("message", "").strip()
+    notify = request.form.get("notify") == "on"
+    detail = redirect(url_for("admin_water_detail", request_id=request_id))
+
+    if new_status not in STATUSES:
+        flash("Choose a valid status.", "error")
+        return detail
+    if len(message) > 500:
+        flash("Keep the message under 500 characters.", "error")
+        return detail
+
+    changed = new_status != row["status"]
+    # The citizen should always be told why a request was rejected.
+    if new_status == "Rejected" and changed and not message:
+        flash("Add a short reason so the citizen knows why it was rejected.", "error")
+        return detail
+
+    db = get_db()
+    if changed:
+        db.execute("UPDATE complaints SET status = ? WHERE id = ?",
+                   (new_status, request_id))
+
+    sent = False
+    if notify and (changed or message):
+        text = message or (
+            f"Your water request #{request_id} "
+            f"({WATER_REQUEST_TYPES.get(row['request_type'], row['request_type'])}) "
+            f"is now: {new_status}."
+        )
+        db.execute(
+            "INSERT INTO notifications (user_id, complaint_id, status, message,"
+            " is_read, created_at) VALUES (?,?,?,?,0,?)",
+            (row["user_id"], request_id, new_status, text,
+             datetime.now().isoformat(timespec="seconds")),
+        )
+        sent = True
+    db.commit()
+
+    if changed and sent:
+        flash(f"Status changed to {new_status} and the citizen was notified.", "success")
+    elif changed:
+        flash(f"Status changed to {new_status}. The citizen was not notified.", "success")
+    elif sent:
+        flash("Notification sent to the citizen.", "success")
+    else:
+        flash("Nothing to update. Change the status or write a message.", "error")
+    return detail
+
+
 if __name__ == "__main__":
     init_db()
+    init_admin_schema()
     app.run(debug=True)

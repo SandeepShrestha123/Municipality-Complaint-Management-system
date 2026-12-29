@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block body %}
+<header class="topbar topbar-admin">
+  <div class="topbar-inner">
+    <a class="brand brand-light" href="{{ url_for('admin_index') }}">Nagarsewa <span class="admin-tag">Admin</span></a>
+    <nav class="topnav" aria-label="Admin">
+      <a href="{{ url_for('admin_index') }}">Home</a>
+      <a href="{{ url_for('admin_water') }}">Water requests</a>
+      <a href="{{ url_for('elec_admin.dashboard') }}">Electricity requests</a>
+      <span class="topnav-user">{{ g.admin['full_name'] }}</span>
+      <form method="post" action="{{ url_for('admin_logout') }}">
+        <button class="link-btn" type="submit">Log out</button>
+      </form>
+    </nav>
+  </div>
+</header>
+<main class="page">
+  {% include "_flash.html" %}
+  {% block content %}{% endblock %}
+</main>
+{% endblock %}

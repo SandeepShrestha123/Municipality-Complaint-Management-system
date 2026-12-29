@@ -1,0 +1,43 @@
+{% extends "layout_admin.html" %}
+{% block title %}Admin home{% endblock %}
+{% block content %}
+<section class="welcome welcome-admin">
+  <div>
+    <h1>Municipal office</h1>
+    <p class="lede">Choose a service to see the requests citizens have sent, update their status and send them a notification.</p>
+  </div>
+</section>
+
+<section aria-labelledby="choose">
+  <h2 id="choose">Service requests</h2>
+  <div class="services">
+    <a class="service service-power" href="{{ url_for('elec_admin.dashboard') }}">
+      <svg viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+        <rect x="30" y="8" width="4" height="52"/><rect x="14" y="16" width="36" height="3"/><rect x="20" y="28" width="24" height="3"/>
+        <path d="M0 26 Q10 34 16 16 M48 16 Q56 34 64 26" fill="none" stroke-width="1.5"/>
+      </svg>
+      <h3>Electricity pole requests</h3>
+      <dl class="mini-facts">
+        <div><dt>New</dt><dd>{{ electricity.new }}</dd></div>
+        <div><dt>In progress</dt><dd>{{ electricity.active }}</dd></div>
+        <div><dt>Resolved</dt><dd>{{ electricity.resolved }}</dd></div>
+      </dl>
+      <span class="service-cta">Open electricity requests</span>
+    </a>
+
+    <a class="service service-water" href="{{ url_for('admin_water') }}">
+      <svg viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+        <path d="M4 22 H40 V34 H60 M40 34 V46" fill="none" stroke-width="5" stroke-linejoin="round"/>
+        <path d="M46 52 q4 6 8 0 q-4 -4 -8 0z"/>
+      </svg>
+      <h3>Water pipe requests</h3>
+      <dl class="mini-facts">
+        <div><dt>New</dt><dd>{{ water.new }}</dd></div>
+        <div><dt>In progress</dt><dd>{{ water.active }}</dd></div>
+        <div><dt>Resolved</dt><dd>{{ water.resolved }}</dd></div>
+      </dl>
+      <span class="service-cta">Open water requests</span>
+    </a>
+  </div>
+</section>
+{% endblock %}
